@@ -30,6 +30,7 @@ class SolarPanelWebcamDetector:
         self.model = YOLO(model_path)
         self.confidence = confidence
         self.panel_detected = False
+        self.center_radius = 150  # Radius from center to detect panels (in pixels)
         
         self.negative_sentences = [
             "No solar panels detected yet",
@@ -47,9 +48,26 @@ class SolarPanelWebcamDetector:
             "Renewable energy in view!"
         ]
     
+    def is_in_center(self, box_center, frame_center, threshold=150):
+        """
+        Check if a detection box center is within threshold distance from frame center.
+        
+        Args:
+            box_center (tuple): (x, y) center of bounding box
+            frame_center (tuple): (x, y) center of frame
+            threshold (int): Maximum distance in pixels from center
+            
+        Returns:
+            bool: True if detection is in center region
+        """
+        distance = np.sqrt((box_center[0] - frame_center[0])**2 + 
+                          (box_center[1] - frame_center[1])**2)
+        return distance <= threshold
+    
     def detect_and_annotate(self, frame):
         """
         Run solar panel detection on a single frame and return annotated image with message.
+        Only detections in center region are highlighted and counted.
         
         Args:
             frame (numpy.ndarray): Input frame from webcam
@@ -60,14 +78,27 @@ class SolarPanelWebcamDetector:
         # Run inference
         results = self.model(frame, conf=self.confidence, verbose=False)
         
+        # Get frame dimensions
+        h, w = frame.shape[:2]
+        frame_center = (w // 2, h // 2)
+        
         # Process results
         panel_count = 0
         annotated_frame = frame.copy()
         
+        # Draw center point (crosshair)
+        cv2.circle(annotated_frame, frame_center, 5, (255, 0, 0), 2)  # Blue circle at center
+        cv2.line(annotated_frame, (frame_center[0] - 20, frame_center[1]), 
+                 (frame_center[0] + 20, frame_center[1]), (255, 0, 0), 2)  # Horizontal line
+        cv2.line(annotated_frame, (frame_center[0], frame_center[1] - 20), 
+                 (frame_center[0], frame_center[1] + 20), (255, 0, 0), 2)  # Vertical line
+        
+        # Draw center detection zone (circle)
+        cv2.circle(annotated_frame, frame_center, self.center_radius, (255, 200, 0), 1)
+        
         for result in results:
             # Get bounding boxes
             boxes = result.boxes
-            panel_count = len(boxes)
             
             # Draw bounding boxes manually for better control
             for box in boxes:
@@ -75,13 +106,23 @@ class SolarPanelWebcamDetector:
                 x1, y1, x2, y2 = map(int, box.xyxy[0])
                 conf = box.conf[0]
                 
-                # Draw rectangle
-                cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                # Calculate center of bounding box
+                box_center = ((x1 + x2) // 2, (y1 + y2) // 2)
                 
-                # Draw confidence text
-                text = f"Panel: {conf:.2f}"
-                cv2.putText(annotated_frame, text, (x1, y1 - 5),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+                # Check if box center is in center region
+                if self.is_in_center(box_center, frame_center, self.center_radius):
+                    panel_count += 1
+                    
+                    # Draw rectangle (green for center detections)
+                    cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                    
+                    # Draw confidence text
+                    text = f"Panel: {conf:.2f}"
+                    cv2.putText(annotated_frame, text, (x1, y1 - 5),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+                else:
+                    # Draw faint rectangle for out-of-center detections (red/darker)
+                    cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), (0, 0, 100), 1)
         
         # Generate message based on detections
         if panel_count > 0:
